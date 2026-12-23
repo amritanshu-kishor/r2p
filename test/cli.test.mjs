@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -111,6 +111,31 @@ test('cli validate accepts valid blueprint', (t) => {
     const v = run(['validate', good]);
     assert.strictEqual(v.ok, true, v.stderr);
     assert.strictEqual(JSON.parse(v.stdout).ok, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cli pdf pitch renders pdf and docx from the shared model', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'r2p-cli-pdf-'));
+  const out = join(dir, 'r2p-output');
+  try {
+    const r = run(['pdf', 'pitch', 'test/fixtures/full-stack', '--pages', '3', '--audience', 'investors', '--mode', 'auto', '--output', out]);
+    assert.strictEqual(r.ok, true, r.stderr);
+    const pdf = join(out, 'pitch.pdf');
+    const docx = join(out, 'pitch.docx');
+    assert.ok(existsSync(pdf), 'pitch.pdf written');
+    assert.ok(existsSync(docx), 'pitch.docx written');
+    assert.strictEqual(readFileSync(pdf).slice(0, 5).toString(), '%PDF-', 'pdf header');
+    assert.ok(readFileSync(docx).length > 1000, 'docx has content');
+    assert.strictEqual(readFileSync(docx).slice(0, 2).toString(), 'PK', 'docx is a zip');
+    // Supporting artifacts written alongside the two renderers.
+    assert.ok(existsSync(join(out, 'pitch-model.json')), 'pitch-model.json written');
+    assert.ok(existsSync(join(out, 'evidence.json')), 'evidence.json written');
+    assert.ok(existsSync(join(out, 'generation-report.json')), 'generation-report.json written');
+    const report = JSON.parse(readFileSync(join(out, 'generation-report.json'), 'utf8'));
+    assert.strictEqual(report.qa.modelValid, true);
+    assert.strictEqual(report.mode, 'auto');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
