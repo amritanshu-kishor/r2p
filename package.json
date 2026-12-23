@@ -1,0 +1,22 @@
+{
+  "name": "r2p",
+  "version": "1.0.0",
+  "description": "Repository to Pitch — Phase 1: workspace intelligence and product-pitch blueprint skill",
+  "engines": {
+    "node": ">=18"
+  },
+  "type": "module",
+  "bin": {
+    "r2p": "bin/r2p.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "skill",
+    "repository",
+    "pitch",
+    "blueprint"
+  ],
+  "license": "MIT"
+}
