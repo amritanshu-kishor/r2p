@@ -18,5 +18,9 @@
     "pitch",
     "blueprint"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "docx": "^9.19.0",
+    "playwright": "^1.66.1"
+  }
 }
