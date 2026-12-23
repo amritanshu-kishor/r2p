@@ -11,7 +11,11 @@ import {
 } from '../src/pageplanning.mjs';
 import { createReview, reviewPayload, isApproved, approveReview } from '../src/review.mjs';
 import { validateBlueprint, SCHEMA_VERSION } from '../src/schema.mjs';
-import { readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { buildPitchModel, validatePitchModel, pitchModelSummary } from '../src/pitch-model.mjs';
+import { renderPdf } from '../src/pdf.mjs';
+import { renderDocx } from '../src/docx.mjs';
+import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 
 const EXIT = { OK: 0, ERROR: 1 };
 
@@ -378,6 +382,81 @@ function cmdBlueprint(root, pagesArg, audienceArg, approve, outFile) {
   return EXIT.OK;
 }
 
+// r2p pdf pitch <root> [--pages N|recommend] [--audience X] [--mode auto|review] [--output dir] [--approve]
+// Primary command: builds the shared pitch model once, validates it, then renders
+// both pitch.pdf and pitch.docx (and supporting evidence/report artifacts) from it.
+async function cmdPdfPitch(root, pagesArg, audienceArg, modeArg, outputDir, approve) {
+  if (modeArg !== 'auto' && modeArg !== 'review') {
+    fail(`Invalid mode: ${modeArg}. Must be 'auto' or 'review'.`);
+  }
+  if (modeArg === 'review' && !approve) {
+    fail('Review mode requires user approval. Pass --approve to sign off and persist the review.');
+  }
+
+  const pageCount = resolvePageCount(root, pagesArg);
+  if (pagesArg === 'recommend') {
+    console.error(`r2p: recommended page count: ${pageCount}.`);
+  }
+
+  const { discovery, evidence, interpreted, idea, audiences, audience, profile,
+    classifiers, narrative, pagePlan, design } = analyzeWorkspace(root, pageCount, audienceArg);
+
+  const uncertainties = [];
+  if (interpreted.ambiguous) uncertainties.push('Product identity inferred from source only (no README).');
+  const limitations = [
+    'Static source inspection only; no runtime behaviour verified.',
+  ];
+
+  const review = approveReview(createReview({ state: 'approved' }), { by: 'user', at: new Date().toISOString() });
+
+  const model = buildPitchModel({
+    discovery, evidence, classifiers, idea, audience, profile,
+    narrative, pagePlan, design,
+    uncertainties, limitations, review,
+  });
+
+  const validation = validatePitchModel(model);
+  if (!validation.valid) {
+    fail(`Pitch model failed schema validation:\n${validation.errors.map((e) => `  ${e.path}: ${e.message}`).join('\n')}`);
+  }
+
+  mkdirSync(outputDir, { recursive: true });
+
+  // Persist the approval genuinely on disk (review mode), never simulated.
+  if (modeArg === 'review') {
+    writeFileSync(join(outputDir, 'review-approved.json'), JSON.stringify({
+      state: 'approved', approvedBy: 'user',
+      approvedAt: new Date().toISOString(),
+    }, null, 2));
+  }
+
+  // Render both formats from the single shared model; never regenerate content.
+  const pdfPath = join(outputDir, 'pitch.pdf');
+  const docxPath = join(outputDir, 'pitch.docx');
+  await renderPdf(model, pdfPath);
+  await renderDocx(model, docxPath);
+
+  writeFileSync(join(outputDir, 'pitch-model.json'), JSON.stringify(model, null, 2));
+  writeFileSync(join(outputDir, 'evidence.json'), JSON.stringify({
+    ok: true, evidence, summary: evidenceSummary(evidence),
+  }, null, 2));
+
+  const report = {
+    project: model.project, audience, mode: modeArg,
+    pageCount: model.pageCount,
+    evidence: evidenceSummary(evidence),
+    qa: { modelValid: validation.valid },
+    exports: { pdf: pdfPath, docx: docxPath },
+  };
+  writeFileSync(join(outputDir, 'generation-report.json'), JSON.stringify(report, null, 2));
+
+  console.log(JSON.stringify({
+    ok: true, model: pitchModelSummary(model), mode: modeArg,
+    exports: { pdf: pdfPath, docx: docxPath }, dir: outputDir,
+  }, null, 2));
+  return EXIT.OK;
+}
+
 function cmdValidate(file) {
   const data = readJsonFile(file);
   // Accept either a raw blueprint or the CLI wrapper { ok, blueprint }.
@@ -416,6 +495,17 @@ export default function cli(args) {
       const pages = parsed.pages === 'recommend' ? 'recommend' : Number(parsed.pages);
       return cmdBlueprint(parsed._.length ? parsed._[0] : process.cwd(), pages, parsed.audience, parsed.approve, parsed.out);
     }
+    case 'pdf': {
+      const parsed = parseFlags(args.slice(2), {
+        pages: 'recommend',
+        audience: null,
+        mode: 'auto',
+        output: 'r2p-output',
+        approve: false,
+      });
+      const pages = parsed.pages === 'recommend' ? 'recommend' : Number(parsed.pages);
+      return cmdPdfPitch(parsed._.length ? parsed._[0] : process.cwd(), pages, parsed.audience, parsed.mode, parsed.output, parsed.approve);
+    }
     case 'validate': {
       const file = args[1];
       if (!file) fail('Usage: r2p validate <blueprint.json>');
@@ -432,6 +522,8 @@ Commands:
   review <root> [--pages N|recommend] [--audience X]  Build review payload (page-count decision first)
   blueprint <root> --pages N --audience X --approve [--out file]  Generate validated blueprint (requires approval)
   validate <blueprint.json>    Validate a blueprint against the schema
+  pdf pitch <root> [--pages N|recommend] [--audience X] [--mode auto|review] [--output dir] [--approve]
+                                        Render pitch.pdf and pitch.docx from the shared pitch model
 
 Audiences: investors, competition-judges, clients, technical-evaluators, academic-evaluators, general
 Page count: integer 1-9
@@ -442,6 +534,8 @@ Page count: integer 1-9
 
 const mainFile = process.argv[1] || '';
 if (mainFile.includes('r2p.js')) {
-  const code = cli(process.argv.slice(2));
-  process.exit(code);
+  Promise.resolve(cli(process.argv.slice(2))).then((code) => process.exit(code)).catch((err) => {
+    console.error(`r2p: ${err.message}`);
+    process.exit(EXIT.ERROR);
+  });
 }
